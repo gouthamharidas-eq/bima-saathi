@@ -1,13 +1,42 @@
+![Bima Saathi](docs/hero.png)
+
 # Bima Saathi
 
-A voice-first health-insurance claim companion for India. A user speaks a
-question in their own Indian language; the app answers aloud in that language,
-grounded **only** in a bundled mock policy, and cites the exact clause it used.
+**Ask your health policy a question in your own language, by voice. Hear the answer back, see it drawn as a card, and read the exact clause it came from.**
 
-It is a single Node 20 + Express container that serves a static frontend and a
-small API. It **boots and is fully usable without any secret key** — with no
-key, the policy and UI still render and the voice features simply report that
-voice is off.
+## What makes it different
+
+| | |
+|---|---|
+| **Accuracy-first visual answer cards** | The numbers on every card (amounts, limits, percentages, waiting periods) are read straight from the policy text by regex. They are never produced by the LLM, so a card cannot show an invented figure. |
+| **Voice-first, 7 Indian languages** | Hindi, Tamil, Telugu, Bengali, Marathi, Kannada, English (plus auto-detect). Press-and-hold the mic, or tap a starter question. The answer is spoken back in your language. |
+| **Bring your own policy** | Use the bundled sample policy, or upload your own policy PDF. Answers are then grounded in your document and cite its exact clause. |
+
+Single Node 20 + Express container, vanilla-JS frontend, Docker, CI. It **boots and renders without any secret key**; only the voice endpoints need one.
+
+- Live demo: _TBD (add Render URL here)_
+- Demo video: _TBD (add link here; a local copy is in `demo-media/bima-saathi-demo.mp4`)_
+
+## How it works (4-step wizard)
+
+1. **Pick your language** (7 Indian languages, or auto-detect).
+2. **Choose a policy**: the bundled sample, or upload your own PDF.
+3. **Ask**: press-hold the mic, or tap a starter question.
+4. **Get the answer**: spoken in your language, plus a visual card and the cited policy clause.
+
+### Accuracy scope (what is and isn't the model)
+
+| Part | Source |
+|---|---|
+| Visual card numbers | Policy / uploaded PDF text, extracted by regex (`lib/answer.js`, `lib/upload.js`). Never the LLM. |
+| Which clause is cited | The model picks a clause id; it is checked against the active policy's real ids and nulled if unknown. |
+| Spoken answer | The model's plain-language explanation, grounded in the active policy's clauses (the prompt forbids saying "covered" or predicting claim approval). It is model output, so it is not covered by the card-number guarantee. |
+| User's own amount | Extracted deterministically from the question and labelled "You mentioned". |
+
+### Visual kinds
+
+`amount`, `limit`, `split`, `waiting`, `coverage`, `deduction`, and `quote`.
+`quote` is used for uploaded clauses with no trustworthy number: the clause is shown verbatim instead of inventing a figure. Uploaded clauses can produce `split`, `waiting`, `limit`, `amount`, `coverage` or `quote`; `deduction` appears in the bundled sample policy.
 
 ## Quickstart
 
@@ -15,130 +44,96 @@ voice is off.
 docker-compose up
 ```
 
-Open http://localhost:3000. That is all — it builds and runs in one command,
-with or without a Sarvam key.
+Open http://localhost:3000. Works with or without a Sarvam key.
 
-## Add your own Sarvam key (enables voice + answers)
-
-The key is read **only** from `SARVAM_API_KEY` and is never written to the repo
-or the logs. Provide it either way:
-
-```sh
-# Option A: export in your shell, then run
-export SARVAM_API_KEY=your_key_here
-docker-compose up
-
-# Option B: a local .env file (git-ignored)
-cp .env.example .env
-# edit .env and set SARVAM_API_KEY=your_key_here
-docker-compose up
-```
-
-Running directly with Node (no Docker):
+Without Docker:
 
 ```sh
 npm install
-SARVAM_API_KEY=your_key_here npm start   # or omit the key to run voice-off
+SARVAM_API_KEY=your_key_here npm start   # omit the key to run voice-off
 ```
 
-### Boots without a key
+### Sarvam key (enables voice + answers)
 
-If `SARVAM_API_KEY` is unset or empty the server still starts and serves the
-main screen. `GET /api/health` returns `keySet: false`, and `/api/stt`,
-`/api/chat`, `/api/tts` return HTTP `503 {"error":"key_not_set"}` so the
-frontend can show a calm "Voice is off — add a Sarvam key" banner. No key is
-ever logged.
+Read only from `SARVAM_API_KEY`; never written to the repo or logs.
+
+```sh
+export SARVAM_API_KEY=your_key_here && docker-compose up
+# or: cp .env.example .env, set SARVAM_API_KEY, then docker-compose up
+```
+
+With no key the server still starts: `GET /api/health` returns `keySet: false`, and `/api/stt`, `/api/chat`, `/api/tts` return `503 {"error":"key_not_set"}` so the UI shows a calm "Voice is off" banner. `/api/policy` and `/api/policy/upload` work without a key.
 
 ## API
 
 | Method & path | Request | Response |
 |---|---|---|
-| `GET /` | — | `public/index.html` (static) |
-| `GET /api/health` | — | `{ "ok": true, "keySet": <bool> }` |
-| `GET /api/policy` | — | `{ "title", "clauses": [{ "id", "title", "text", "visual" }] }` |
-| `POST /api/stt` | multipart: `audio` (webm/wav blob), `language` (`"unknown"` or e.g. `"hi-IN"`) | `{ "transcript", "language" }` · 503 `{"error":"key_not_set"}` with no key |
-| `POST /api/chat` | JSON `{ "question", "language", "history": [{role, content}] }` | `{ "answer", "cited_id", "language", "visual" }` · 503 with no key |
+| `GET /` | none | `public/index.html` (static) |
+| `GET /api/health` | none | `{ "ok": true, "keySet": <bool> }` |
+| `GET /api/policy` | none | Bundled sample: `{ "title", "clauses": [{ "id", "title", "text", "visual" }] }` |
+| `POST /api/policy/upload` | multipart: `file` (PDF only, max 10 MB) | `{ "policy_id", "title", "clauses": [{ "id", "title", "text", "visual" }] }`. Errors: `415 not_pdf` (non-PDF), `400 no_file`, `413 too_large`, `422 no_text` (scanned/empty PDF) or `422 parse_failed`. Works without a key. |
+| `POST /api/stt` | multipart: `audio` (webm/wav blob), `language` (`"unknown"` or e.g. `"hi-IN"`) | `{ "transcript", "language" }`; 503 with no key |
+| `POST /api/chat` | JSON `{ "question", "language", "history": [{role, content}], "policy_id"? }` | `{ "answer", "cited_id", "language", "visual" }`; 503 with no key. `policy_id` (optional) grounds the answer on an uploaded policy; omit it to use the bundled sample. |
+| `POST /api/tts` | JSON `{ "text", "language" }` | `audio/wav` bytes; 503 with no key |
 
-The three key-spending endpoints (`/api/stt`, `/api/chat`, `/api/tts`) are
-behind a lenient per-IP rate limit (returns `429 {"error":"rate_limited"}`), and
-every response carries conservative security headers (`X-Content-Type-Options`,
-`X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`).
+`/api/policy/upload`, `/api/stt`, `/api/chat` and `/api/tts` sit behind a lenient per-IP rate limit (`429 {"error":"rate_limited"}`). Responses carry conservative security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`).
 
-### Visual answers
-
-Each clause in `data/policy.json` carries a `visual` object (an `amount`,
-`limit`, `split`, `waiting`, `coverage` or `deduction` card). `/api/chat`
-returns the `visual` for the cited clause so the frontend can *draw* the answer
-— e.g. a ₹1,00,000 bill with ₹20,000 cut and ₹80,000 paid. **Every number on a
-card comes from the trusted policy JSON, never from the LLM.** The only
-user-derived value is the amount the user themselves stated, which is extracted
-deterministically and clearly labelled "You mentioned".
-| `POST /api/tts` | JSON `{ "text", "language" }` | `audio/wav` bytes · 503 with no key |
+Uploaded policies are held **in memory only** (30-minute sliding TTL, max 100 retained); the PDF bytes are discarded after parsing and nothing is written to disk. Scanned PDFs are not OCR'd (they return `422 no_text`).
 
 ## Architecture
 
 ```
-server.js          Thin HTTP layer: static public/ + the API above, security
-                   headers, rate limiting, key handling, policy caching. Listens
-                   only when run directly (importable by the tests).
-lib/answer.js      Pure grounding/parsing logic — parseAnswer, policyClauseIds,
-                   clauseContextBlock, extractUserAmount, visualForClause. No
-                   I/O, no network: fully unit-testable.
-lib/sarvam.js      Server-side Sarvam client (STT / chat / TTS) over Node's
-                   built-in fetch + FormData. All outbound Sarvam calls live
-                   here. Auth header: `api-subscription-key`.
-data/policy.json   The mock Arogya Sanjeevani-style policy. The ONLY grounding
-                   source for answers: { title, clauses: [{ id, title, text,
-                   visual }] }.
-public/            Static frontend (index.html, styles.css, app.js) — owned by
-                   the frontend; the server serves it as-is.
-test/              Unit tests (lib/answer) + keyless API smoke tests, on Node's
-                   built-in runner — zero test dependencies.
-Dockerfile         node:20-alpine, `npm ci --omit=dev`, runs `node server.js`.
-.dockerignore      Keeps secrets (.env), node_modules, tests and designs OUT of
-                   the built image.
-docker-compose.yml Builds + runs, maps 3000:3000, passes SARVAM_API_KEY through
-                   from the host env / .env (default empty).
+server.js           HTTP layer: static public/, the API above, security headers,
+                    rate limiting, key handling, in-memory uploaded-policy store.
+lib/answer.js       Pure grounding/parsing: parseAnswer, policyClauseIds,
+                    clauseContextBlock, extractAmount, extractUserAmount,
+                    visualForClause. No I/O.
+lib/upload.js       Pure, testable PDF-text -> policy parsing: splits extracted
+                    text into clauses and builds each clause's visual card by regex.
+lib/sarvam.js       Server-side Sarvam client (STT / chat / TTS) over built-in fetch.
+data/policy.json    The bundled mock Arogya Sanjeevani-style sample policy
+                    ({ title, clauses: [{ id, title, text, visual }] }).
+public/             Static frontend (index.html, styles.css, app.js): the 4-step wizard.
+test/               answer.test.js, upload.test.js, api.test.js (Node's built-in
+                    runner) + test/fixtures/ (sample-policy.pdf).
+Dockerfile          node:20-alpine, `npm ci --omit=dev`, runs `node server.js`.
+docker-compose.yml  Builds + runs, maps 3000:3000, passes SARVAM_API_KEY through.
+render.yaml         Render Blueprint (free web service).
+CONTRACT.md         The ORIGINAL frozen build spec (historical). This README is
+                    the current source of truth.
 ```
 
-## Tests
+Dependencies: `express`, `multer` (uploads), `pdf-parse` (PDF text extraction). Dev: `eslint`.
 
-```sh
-npm test      # node --test: unit tests for lib/answer + keyless API smoke tests
-```
+### Grounding
 
-No test dependencies — it uses Node 20's built-in `node:test` runner. The API
-tests import the app (which only binds a port when run directly) and assert the
-keyless contract: `/api/health` → `keySet:false`, `/api/policy` serves the
-policy, and the voice endpoints return `503` instead of crashing.
+`/api/chat` is grounded on the **active policy**: the uploaded policy when a valid `policy_id` is sent, otherwise the bundled `data/policy.json`. The LLM reply is parsed defensively (non-JSON becomes the answer with `cited_id: null`), and `cited_id` is verified against the active policy's clause ids. The visual card is built from the cited clause's own data.
 
-### Sarvam integration (models and endpoints)
+### Sarvam integration
 
 All calls go to `https://api.sarvam.ai` with header `api-subscription-key`.
 
-- **STT** — `POST /speech-to-text`, multipart, model `saaras:v3`. Sends the
-  upload as field `file` with `language_code` (`"unknown"` auto-detects).
-  Returns the transcript and the detected language code.
-- **Chat** — `POST /v1/chat/completions`, OpenAI-style `messages[]`, model
-  `sarvam-105b-conversations` (the older `sarvam-m` is deprecated and rejected).
-  The system message is the contract's verbatim prompt plus the policy clauses;
-  the model must answer only from them and return `{answer, cited_id}` JSON.
-- **TTS** — `POST /text-to-speech`, model `bulbul:v3`, `target_language_code`
-  and `speaker` (default `priya`; `anushka` is **not** valid on `bulbul:v3`).
-  Override with `SARVAM_TTS_SPEAKER`. The base64 audio is decoded to WAV bytes
-  and returned as `audio/wav`.
+- **STT**: `POST /speech-to-text`, model `saaras:v3` (`"unknown"` auto-detects the language).
+- **Chat**: `POST /v1/chat/completions`, model `sarvam-105b-conversations`; returns `{answer, cited_id}` JSON.
+- **TTS**: `POST /text-to-speech`, model `bulbul:v3`, default speaker `priya` (override with `SARVAM_TTS_SPEAKER`); returned as `audio/wav`.
 
-### Grounding and safety
+## Tests & lint
 
-`/api/chat` is grounded only on `data/policy.json`. The LLM reply is parsed
-defensively: if it is not valid JSON the whole reply becomes the `answer` with
-`cited_id: null`; after parsing, `cited_id` is checked against the real clause
-ids and nulled if it does not exist. The prompt forbids telling a user they are
-"covered" or predicting claim approval — it states only what the policy says and
-the next step.
+```sh
+npm run lint   # ESLint
+npm test       # node --test: answer + upload unit tests, keyless API smoke tests
+```
 
-## Notes
+CI (`.github/workflows/ci.yml`) runs lint and tests on Node 20 and builds the Docker image, booting it keyless to check `/api/health`.
 
-- `.env.example` ships with an empty `SARVAM_API_KEY=`. There is no real key
-  anywhere in the repo, and the key is never logged.
-- No build step: the frontend is plain static files.
+## Deploy a live link (Render, free)
+
+1. Push the repo to GitHub, then in Render choose **New > Blueprint** and select it. Render reads `render.yaml` (free web service, build `npm ci`, start `node server.js`, health check `/api/health`).
+2. In the Render dashboard, open the service **Environment** tab and set `SARVAM_API_KEY`. Never put the key in the repo (`render.yaml` marks it `sync: false`).
+3. Free-tier services sleep when idle, so the first request can take **~30-50 s** to cold start. Open the link and let it warm up before judging or demoing.
+
+Live URL: _TBD_ · Demo video: _TBD_
+
+## License
+
+MIT. See [LICENSE](LICENSE).

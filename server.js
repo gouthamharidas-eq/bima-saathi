@@ -9,8 +9,12 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const multer = require('multer');
+// Require the parse function directly (not the package index, whose debug block
+// reads a bundled test PDF when run as a main module). Pinned: pdf-parse@1.1.1.
+const pdfParse = require('pdf-parse/lib/pdf-parse.js');
 const sarvam = require('./lib/sarvam');
 const {
   parseAnswer,
@@ -19,20 +23,29 @@ const {
   extractUserAmount,
   visualForClause,
 } = require('./lib/answer');
+const { buildPolicyFromText } = require('./lib/upload');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const POLICY_PATH = path.join(__dirname, 'data', 'policy.json');
 
-// Verbatim system prompt from CONTRACT.md — do not edit.
+// System prompt: the base contract from CONTRACT.md, extended with a hard
+// numeric-grounding rule. The model must never state a rupee amount, percentage
+// or time period that is not verbatim in the provided clauses — the trusted
+// figures live on the visual card (built from policy text via regex), not here.
 const SYSTEM_PROMPT =
   "You are a warm, respectful health-insurance companion for someone who cannot read their " +
   "policy. Reply in the SAME language as the user, in 2-4 short spoken sentences, using ONLY the " +
-  "policy clauses provided. Return JSON {\"answer\": string, \"cited_id\": string} and set cited_id " +
-  "to the clause id you used. NEVER tell the user they are 'covered' and NEVER predict whether a " +
-  "claim will be approved — say only what the policy states and the next step. If the clauses do " +
-  "not answer the question, say so plainly and suggest contacting the insurer or TPA. When the " +
-  "news is bad (a denial or a large deduction), open with one reassuring line.";
+  "policy clauses provided. Return ONLY a JSON object {\"answer\": string, \"cited_id\": string} with " +
+  "no text before or after it, and ALWAYS set cited_id to the id of the clause your answer is based " +
+  "on (use null only when no clause is relevant). NEVER tell the user they are 'covered' and NEVER predict whether a " +
+  "claim will be approved — say only what the policy states and the next step. " +
+  "NEVER state a specific rupee amount, percentage, or time period (days/months/years) in your " +
+  "answer unless that exact figure appears verbatim in the clauses above — do not calculate, " +
+  "scale, round, or guess a number. When a figure matters, refer the user to the amount shown on " +
+  "their screen rather than inventing one. If the clauses do not answer the question, say so " +
+  "plainly and suggest contacting the insurer or TPA. When the news is bad (a denial or a large " +
+  "deduction), open with one reassuring line.";
 
 // --- Key handling -----------------------------------------------------------
 // Resolve per request so the server can start with no key and be usable later.
@@ -53,6 +66,71 @@ function loadPolicy() {
 // Pure grounding/parsing helpers (parseAnswer, policyClauseIds,
 // clauseContextBlock, extractUserAmount, visualForClause) live in ./lib/answer
 // so they can be unit-tested without the HTTP layer.
+
+// --- Uploaded policies (transient, in-memory only) --------------------------
+// A user can upload their own policy PDF; we parse it (lib/upload), hold the
+// resulting policy object in memory keyed by an opaque id, and let /api/chat
+// ground on it when that id is presented. Nothing is written to disk and the
+// file bytes are discarded the moment parsing finishes. Entries expire so the
+// process cannot grow without bound.
+const UPLOAD_TTL_MS = 30 * 60 * 1000; // 30 min, refreshed on use
+const UPLOAD_MAX = 100; // hard cap on retained uploaded policies
+const uploadedPolicies = new Map(); // id -> { policy, expires }
+
+function sweepUploads(now) {
+  for (const [id, rec] of uploadedPolicies) {
+    if (now > rec.expires) uploadedPolicies.delete(id);
+  }
+}
+function storeUploadedPolicy(policy) {
+  const now = Date.now();
+  sweepUploads(now);
+  while (uploadedPolicies.size >= UPLOAD_MAX) {
+    uploadedPolicies.delete(uploadedPolicies.keys().next().value); // evict oldest
+  }
+  const id = crypto.randomUUID();
+  uploadedPolicies.set(id, { policy, expires: now + UPLOAD_TTL_MS });
+  return id;
+}
+// Resolve the ACTIVE policy for a request: the uploaded one when a valid id is
+// presented (sliding TTL), otherwise the bundled sample. Backward compatible —
+// a client that sends no id always gets the sample.
+function resolvePolicy(policyId) {
+  if (policyId && typeof policyId === 'string') {
+    const now = Date.now();
+    const rec = uploadedPolicies.get(policyId);
+    if (rec && now <= rec.expires) {
+      rec.expires = now + UPLOAD_TTL_MS;
+      return rec.policy;
+    }
+  }
+  return loadPolicy();
+}
+
+// A friendly, sanitised title from an uploaded filename (user-supplied; never
+// trusted into anything but display text).
+function titleFromFilename(name) {
+  const base = String(name || '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/\.pdf$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/[^\p{L}\p{N} .,&()]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return base.slice(0, 90) || 'Your uploaded policy';
+}
+
+// Dedicated multer for the PDF upload: 10 MB cap, single file, PDFs only.
+const uploadPdf = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => {
+    if (file.mimetype === 'application/pdf') return cb(null, true);
+    const err = new Error('not_pdf');
+    err.code = 'NOT_PDF';
+    cb(err);
+  },
+});
 
 // --- Rate limiting (in-memory, per-IP fixed window) -------------------------
 const RL_WINDOW_MS = 60 * 1000;
@@ -114,6 +192,45 @@ app.get('/api/policy', (req, res) => {
   }
 });
 
+// Policy upload — parse a user's own PDF into the SAME shape as /api/policy and
+// return it with a transient id for /api/chat to ground on. Additive and
+// key-independent (like /api/policy): it works with voice off; chatting about
+// the uploaded policy is still gated by the Sarvam key as usual. Nothing is
+// persisted to disk and the file bytes are never logged.
+app.post('/api/policy/upload', rateLimit, (req, res) => {
+  uploadPdf.single('file')(req, res, async (err) => {
+    if (err) {
+      if (err.code === 'NOT_PDF') return res.status(415).json({ error: 'not_pdf' });
+      if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'too_large' });
+      return res.status(400).json({ error: 'bad_upload' });
+    }
+    const file = req.file;
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      return res.status(400).json({ error: 'no_file' });
+    }
+    // Defence in depth: confirm the PDF magic bytes even if the type was spoofed.
+    if (file.buffer.length < 5 || file.buffer.toString('latin1', 0, 5) !== '%PDF-') {
+      return res.status(415).json({ error: 'not_pdf' });
+    }
+    try {
+      const parsed = await pdfParse(file.buffer);
+      const text = parsed && typeof parsed.text === 'string' ? parsed.text : '';
+      const policy = buildPolicyFromText(text, titleFromFilename(file.originalname));
+      if (!policy) {
+        // A scanned image or an empty/garbled PDF — no OCR; fail gracefully so
+        // the sample path keeps working.
+        return res.status(422).json({ error: 'no_text' });
+      }
+      const policyId = storeUploadedPolicy(policy);
+      res.json(Object.assign({ policy_id: policyId }, policy));
+    } catch (e) {
+      // Never log the error object or any file content — just that it failed.
+      console.error('PDF upload parse failed');
+      res.status(422).json({ error: 'parse_failed' });
+    }
+  });
+});
+
 // Guard the three key-spending endpoints with a lenient in-memory rate limit so
 // a runaway client can't burn Sarvam credits. Generous enough that a real demo
 // (a few turns a minute) never trips it. Not a substitute for an edge limiter.
@@ -154,6 +271,12 @@ app.post('/api/chat', async (req, res) => {
   const language = typeof body.language === 'string' && body.language ? body.language : 'hi-IN';
   if (!question) return res.status(400).json({ error: 'no_question' });
 
+  // Ground on the ACTIVE policy: the uploaded one when a valid policy_id is
+  // presented, otherwise the bundled sample. The visual card is then built from
+  // THIS policy's clause data — so uploaded answers cite the uploaded clause and
+  // its numbers come from the uploaded text, never from the model.
+  const policy = resolvePolicy(body.policy_id);
+
   // Keep only the last 2 turns of history and only valid role/content pairs.
   const history = Array.isArray(body.history)
     ? body.history
@@ -168,9 +291,10 @@ app.post('/api/chat', async (req, res) => {
 
   // Verbatim system prompt, then the policy context, then language hint.
   const systemContent =
-    `${SYSTEM_PROMPT}\n\n${clauseContextBlock(loadPolicy())}\n\n` +
+    `${SYSTEM_PROMPT}\n\n${clauseContextBlock(policy)}\n\n` +
     `The user's selected language code is "${language}". Reply in that language. ` +
-    `Only cite an id that appears in the clauses above; if none fits, set cited_id to null.`;
+    `Only cite an id that appears in the clauses above. Set cited_id to the clause your answer ` +
+    `draws on; use null only when no clause is relevant.`;
 
   const messages = [
     { role: 'system', content: systemContent },
@@ -181,11 +305,11 @@ app.post('/api/chat', async (req, res) => {
   try {
     const content = await sarvam.chat({ key, messages });
     const parsed = parseAnswer(content);
-    // Verify the cited clause actually exists; otherwise null it.
-    if (parsed.cited_id && !policyClauseIds(loadPolicy()).has(parsed.cited_id)) {
+    // Verify the cited clause actually exists in the ACTIVE policy; else null it.
+    if (parsed.cited_id && !policyClauseIds(policy).has(parsed.cited_id)) {
       parsed.cited_id = null;
     }
-    const visual = visualForClause(parsed.cited_id, loadPolicy(), extractUserAmount(question));
+    const visual = visualForClause(parsed.cited_id, policy, extractUserAmount(question));
     res.json({ answer: parsed.answer, cited_id: parsed.cited_id, language, visual });
   } catch (err) {
     console.error('Chat failed:', err.message);
@@ -235,7 +359,6 @@ app.get('/', (req, res) => {
 });
 
 // Multer / unexpected errors → clean JSON, never a stack to the client.
-// eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   console.error('Unhandled error:', err.message);
   if (res.headersSent) return next(err);
@@ -245,7 +368,7 @@ app.use((err, req, res, next) => {
 // Listen only when run directly (`node server.js`), so the app can be imported
 // by the test suite without binding a port.
 if (require.main === module) {
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     // Log boot state WITHOUT ever printing the key itself.
     console.log(
       `Bima Saathi server on :${PORT} — Sarvam key ${
@@ -253,6 +376,18 @@ if (require.main === module) {
       }`,
     );
   });
+
+  // Graceful shutdown: stop accepting connections and drain, so a container
+  // orchestrator (Docker / Render) can recycle the instance cleanly. Force-exit
+  // if connections refuse to close within the grace window.
+  const shutdown = (signal) => {
+    console.log(`Received ${signal}, shutting down.`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 10000).unref();
+  };
+  for (const sig of ['SIGTERM', 'SIGINT']) {
+    process.on(sig, () => shutdown(sig));
+  }
 }
 
 module.exports = app;

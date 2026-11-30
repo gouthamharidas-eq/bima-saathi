@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: Lint & test (Node 20)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+
+  docker:
+    name: Docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t bima-saathi:ci .
+      - name: Boot keyless and probe /api/health
+        run: |
+          docker run -d --name bima -p 3000:3000 bima-saathi:ci
+          for i in $(seq 1 15); do
+            curl -sf http://localhost:3000/api/health && break || sleep 1
+          done
+          curl -sf http://localhost:3000/api/health | grep -q '"keySet":false'
+          docker rm -f bima

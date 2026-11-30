@@ -7,9 +7,9 @@
 services:
   - type: web
     name: bima-saathi
-    runtime: node
+    runtime: node # Node 20 (package.json engines >=20)
     plan: free
-    buildCommand: npm install
+    buildCommand: npm ci
     startCommand: node server.js
     healthCheckPath: /api/health
     autoDeploy: true

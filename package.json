@@ -4,8 +4,10 @@
   "description": "Bima Saathi — a voice-first health-insurance claim companion for India. Ask in your own language, hear the answer back, grounded only in a bundled mock policy and citing the exact clause.",
   "type": "commonjs",
   "main": "server.js",
+  "private": true,
   "scripts": {
     "start": "node server.js",
+    "lint": "eslint .",
     "test": "node --test"
   },
   "license": "MIT",
@@ -14,6 +16,12 @@
   },
   "dependencies": {
     "express": "^4.21.2",
-    "multer": "^2.0.1"
+    "multer": "^2.0.1",
+    "pdf-parse": "1.1.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^15.15.0"
   }
 }
