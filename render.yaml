@@ -1,0 +1,18 @@
+# One-click free deploy for Bima Saathi (Render free tier).
+# The Sarvam API key is NOT in this repo. Set it in the Render dashboard:
+#   Service → Environment → add SARVAM_API_KEY (marked below as sync:false, so it is
+#   entered in the dashboard and never committed to git).
+# The app boots fine without the key (voice features show "Voice is off"); add the key
+# to turn voice on. The server listens on Render's assigned $PORT automatically.
+services:
+  - type: web
+    name: bima-saathi
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: SARVAM_API_KEY
+        sync: false

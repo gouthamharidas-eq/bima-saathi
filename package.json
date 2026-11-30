@@ -1,0 +1,19 @@
+{
+  "name": "bima-saathi-web",
+  "version": "1.0.0",
+  "description": "Bima Saathi — a voice-first health-insurance claim companion for India. Ask in your own language, hear the answer back, grounded only in a bundled mock policy and citing the exact clause.",
+  "type": "commonjs",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^2.0.1"
+  }
+}

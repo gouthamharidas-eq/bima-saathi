@@ -1,0 +1,19 @@
+# Keep the image small and free of secrets. Never copy these into the build.
+.git
+.gitignore
+node_modules
+npm-debug.log*
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets*
+designs/
+demo-media/
+recordings/
+test/
+.editorconfig
+.nvmrc
+*.md
+.DS_Store

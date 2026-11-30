@@ -1,0 +1,11 @@
+services:
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      # Passed through from the host env (or a local .env file). Defaults to
+      # empty, so `docker-compose up` works with no key — voice features then
+      # return 503 and the UI shows "Voice is off".
+      - SARVAM_API_KEY=${SARVAM_API_KEY:-}
+    restart: unless-stopped

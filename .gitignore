@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+secrets*
+npm-debug.log*
+.DS_Store
+dist/
+build/
+recordings/
+demo-media/
+designs/

@@ -1,0 +1,258 @@
+'use strict';
+
+// Bima Saathi — Express server.
+// Serves the static frontend (public/) and the voice/answer API defined in
+// CONTRACT.md. Boots and serves the main screen even with NO Sarvam key: the
+// three voice endpoints then return 503 {"error":"key_not_set"} and the UI
+// shows its "Voice is off" state. The key is read ONLY from the environment
+// and is never logged.
+
+const fs = require('fs');
+const path = require('path');
+const express = require('express');
+const multer = require('multer');
+const sarvam = require('./lib/sarvam');
+const {
+  parseAnswer,
+  policyClauseIds,
+  clauseContextBlock,
+  extractUserAmount,
+  visualForClause,
+} = require('./lib/answer');
+
+const PORT = process.env.PORT || 3000;
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const POLICY_PATH = path.join(__dirname, 'data', 'policy.json');
+
+// Verbatim system prompt from CONTRACT.md — do not edit.
+const SYSTEM_PROMPT =
+  "You are a warm, respectful health-insurance companion for someone who cannot read their " +
+  "policy. Reply in the SAME language as the user, in 2-4 short spoken sentences, using ONLY the " +
+  "policy clauses provided. Return JSON {\"answer\": string, \"cited_id\": string} and set cited_id " +
+  "to the clause id you used. NEVER tell the user they are 'covered' and NEVER predict whether a " +
+  "claim will be approved — say only what the policy states and the next step. If the clauses do " +
+  "not answer the question, say so plainly and suggest contacting the insurer or TPA. When the " +
+  "news is bad (a denial or a large deduction), open with one reassuring line.";
+
+// --- Key handling -----------------------------------------------------------
+// Resolve per request so the server can start with no key and be usable later.
+function getKey() {
+  const k = process.env.SARVAM_API_KEY;
+  return typeof k === 'string' && k.trim() ? k.trim() : null;
+}
+
+// --- Policy (loaded once, cached) ------------------------------------------
+let policyCache = null;
+function loadPolicy() {
+  if (policyCache) return policyCache;
+  const raw = fs.readFileSync(POLICY_PATH, 'utf8');
+  policyCache = JSON.parse(raw);
+  return policyCache;
+}
+
+// Pure grounding/parsing helpers (parseAnswer, policyClauseIds,
+// clauseContextBlock, extractUserAmount, visualForClause) live in ./lib/answer
+// so they can be unit-tested without the HTTP layer.
+
+// --- Rate limiting (in-memory, per-IP fixed window) -------------------------
+const RL_WINDOW_MS = 60 * 1000;
+const RL_MAX = 120; // combined requests/window/IP across the voice endpoints
+const rlHits = new Map();
+function rateLimit(req, res, next) {
+  const now = Date.now();
+  if (rlHits.size > 5000) {
+    for (const [k, v] of rlHits) if (now > v.reset) rlHits.delete(k);
+  }
+  const ip = req.ip || 'unknown';
+  const rec = rlHits.get(ip);
+  if (!rec || now > rec.reset) {
+    rlHits.set(ip, { count: 1, reset: now + RL_WINDOW_MS });
+    return next();
+  }
+  rec.count += 1;
+  if (rec.count > RL_MAX) {
+    res.set('Retry-After', String(Math.ceil((rec.reset - now) / 1000)));
+    return res.status(429).json({ error: 'rate_limited' });
+  }
+  next();
+}
+
+// --- App --------------------------------------------------------------------
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1); // correct req.ip behind Render's / a single proxy
+app.use(express.json({ limit: '256kb' }));
+
+// Conservative security headers (no dependency). A strict CSP is intentionally
+// omitted because the static frontend relies on inline styles and Google Fonts;
+// these headers are safe for it and cost nothing.
+app.use((req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('X-Frame-Options', 'SAMEORIGIN');
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Permissions-Policy', 'geolocation=(), camera=()');
+  next();
+});
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 }, // 15 MB is plenty for a short turn
+});
+
+// Health — always 200, reports whether a key is configured.
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, keySet: getKey() !== null });
+});
+
+// Policy — the grounding source the frontend renders.
+app.get('/api/policy', (req, res) => {
+  try {
+    res.json(loadPolicy());
+  } catch (err) {
+    console.error('Failed to load policy:', err.message);
+    res.status(500).json({ error: 'policy_unavailable' });
+  }
+});
+
+// Guard the three key-spending endpoints with a lenient in-memory rate limit so
+// a runaway client can't burn Sarvam credits. Generous enough that a real demo
+// (a few turns a minute) never trips it. Not a substitute for an edge limiter.
+app.use('/api/stt', rateLimit);
+app.use('/api/chat', rateLimit);
+app.use('/api/tts', rateLimit);
+
+// Speech-to-text. multipart: field `audio` (blob), field `language`.
+app.post('/api/stt', upload.single('audio'), async (req, res) => {
+  const key = getKey();
+  if (!key) return res.status(503).json({ error: 'key_not_set' });
+  if (!req.file || !req.file.buffer || req.file.buffer.length === 0) {
+    return res.status(400).json({ error: 'no_audio' });
+  }
+  const language = (req.body && req.body.language) || 'unknown';
+  try {
+    const result = await sarvam.transcribe({
+      key,
+      audioBuffer: req.file.buffer,
+      filename: req.file.originalname || 'turn.webm',
+      mimeType: req.file.mimetype,
+      languageCode: language,
+    });
+    res.json({ transcript: result.transcript, language: result.language });
+  } catch (err) {
+    console.error('STT failed:', err.message);
+    res.status(502).json({ error: 'stt_failed' });
+  }
+});
+
+// Chat — grounded ONLY on the policy clauses. Returns {answer, cited_id, language, visual}.
+app.post('/api/chat', async (req, res) => {
+  const key = getKey();
+  if (!key) return res.status(503).json({ error: 'key_not_set' });
+
+  const body = req.body || {};
+  const question = typeof body.question === 'string' ? body.question.trim() : '';
+  const language = typeof body.language === 'string' && body.language ? body.language : 'hi-IN';
+  if (!question) return res.status(400).json({ error: 'no_question' });
+
+  // Keep only the last 2 turns of history and only valid role/content pairs.
+  const history = Array.isArray(body.history)
+    ? body.history
+        .filter(
+          (m) =>
+            m &&
+            (m.role === 'user' || m.role === 'assistant') &&
+            typeof m.content === 'string',
+        )
+        .slice(-2)
+    : [];
+
+  // Verbatim system prompt, then the policy context, then language hint.
+  const systemContent =
+    `${SYSTEM_PROMPT}\n\n${clauseContextBlock(loadPolicy())}\n\n` +
+    `The user's selected language code is "${language}". Reply in that language. ` +
+    `Only cite an id that appears in the clauses above; if none fits, set cited_id to null.`;
+
+  const messages = [
+    { role: 'system', content: systemContent },
+    ...history.map((m) => ({ role: m.role, content: m.content })),
+    { role: 'user', content: question },
+  ];
+
+  try {
+    const content = await sarvam.chat({ key, messages });
+    const parsed = parseAnswer(content);
+    // Verify the cited clause actually exists; otherwise null it.
+    if (parsed.cited_id && !policyClauseIds(loadPolicy()).has(parsed.cited_id)) {
+      parsed.cited_id = null;
+    }
+    const visual = visualForClause(parsed.cited_id, loadPolicy(), extractUserAmount(question));
+    res.json({ answer: parsed.answer, cited_id: parsed.cited_id, language, visual });
+  } catch (err) {
+    console.error('Chat failed:', err.message);
+    res.status(502).json({ error: 'chat_failed' });
+  }
+});
+
+// Text-to-speech. JSON {text, language} → audio/wav bytes.
+app.post('/api/tts', async (req, res) => {
+  const key = getKey();
+  if (!key) return res.status(503).json({ error: 'key_not_set' });
+
+  const body = req.body || {};
+  const text = typeof body.text === 'string' ? body.text.trim() : '';
+  const language = typeof body.language === 'string' && body.language ? body.language : 'hi-IN';
+  if (!text) return res.status(400).json({ error: 'no_text' });
+
+  try {
+    const wav = await sarvam.synthesize({ key, text, languageCode: language });
+    res.set('Content-Type', 'audio/wav');
+    res.set('Content-Length', String(wav.length));
+    res.send(wav);
+  } catch (err) {
+    console.error('TTS failed:', err.message);
+    res.status(502).json({ error: 'tts_failed' });
+  }
+});
+
+// Static frontend. Serves public/index.html at "/" when it exists.
+app.use(express.static(PUBLIC_DIR));
+
+// Fallback for "/" before the frontend ships its index.html, so the server is
+// demonstrably up even in a backend-only checkout.
+app.get('/', (req, res) => {
+  const indexPath = path.join(PUBLIC_DIR, 'index.html');
+  if (fs.existsSync(indexPath)) return res.sendFile(indexPath);
+  res
+    .status(200)
+    .type('html')
+    .send(
+      '<!doctype html><meta charset="utf-8"><title>Bima Saathi</title>' +
+        '<body style="font-family:system-ui;padding:2rem;max-width:40rem;margin:auto">' +
+        '<h1>Bima Saathi</h1><p>Backend is running. The frontend (public/index.html) ' +
+        'is not built yet.</p><p>API: <code>/api/health</code>, <code>/api/policy</code>, ' +
+        '<code>/api/stt</code>, <code>/api/chat</code>, <code>/api/tts</code>.</p></body>',
+    );
+});
+
+// Multer / unexpected errors → clean JSON, never a stack to the client.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  console.error('Unhandled error:', err.message);
+  if (res.headersSent) return next(err);
+  res.status(400).json({ error: 'bad_request' });
+});
+
+// Listen only when run directly (`node server.js`), so the app can be imported
+// by the test suite without binding a port.
+if (require.main === module) {
+  app.listen(PORT, () => {
+    // Log boot state WITHOUT ever printing the key itself.
+    console.log(
+      `Bima Saathi server on :${PORT} — Sarvam key ${
+        getKey() ? 'configured' : 'NOT set (voice features return 503)'
+      }`,
+    );
+  });
+}
+
+module.exports = app;

@@ -1,0 +1,141 @@
+{
+  "title": "Arogya Sanjeevani Health Policy (Mock)",
+  "clauses": [
+    {
+      "id": "1.1",
+      "title": "Sum Insured",
+      "text": "The total cover under this policy is ₹5,00,000 for the policy year. All hospital bills are paid from this amount, and every limit and deduction below is calculated on this Sum Insured (SI).",
+      "visual": {
+        "kind": "amount",
+        "tone": "good",
+        "icon": "shield",
+        "title": "Your total cover",
+        "primary": { "value": 500000, "unit": "₹" },
+        "note": "The most your policy can pay in a year."
+      }
+    },
+    {
+      "id": "3.1",
+      "title": "Room Rent Limit",
+      "text": "Room rent and nursing charges are covered up to 2% of the Sum Insured per day, with a maximum of ₹5,000 per day. A normal private room within this limit is allowed. Choosing a costlier room has consequences — see clause 3.3.",
+      "visual": {
+        "kind": "limit",
+        "tone": "neutral",
+        "icon": "bed",
+        "title": "Room rent limit",
+        "primary": { "value": 5000, "unit": "₹", "suffix": "/day" },
+        "secondary": [{ "label": "= 2% of your cover", "value": 2, "unit": "%" }],
+        "note": "A normal private room within this is allowed; a costlier room scales the whole bill down."
+      }
+    },
+    {
+      "id": "3.2",
+      "title": "ICU Charges",
+      "text": "Intensive Care Unit (ICU) charges are covered up to 5% of the Sum Insured per day. On a ₹5,00,000 cover that is ₹25,000 per day.",
+      "visual": {
+        "kind": "amount",
+        "tone": "neutral",
+        "icon": "heart-pulse",
+        "title": "ICU limit, per day",
+        "primary": { "value": 25000, "unit": "₹", "suffix": "/day" },
+        "secondary": [{ "label": "= 5% of your cover", "value": 5, "unit": "%" }]
+      }
+    },
+    {
+      "id": "3.3",
+      "title": "Proportionate Deduction",
+      "text": "If you take a room costing more than the room rent limit in clause 3.1, the insurer pays only in proportion to the eligible room rent. Because the whole hospital bill is scaled down by the same ratio, doctor fees, tests and other charges are also reduced. This is often why a large amount is deducted even when treatment was covered.",
+      "visual": {
+        "kind": "deduction",
+        "tone": "caution",
+        "icon": "scissors",
+        "title": "What happened to your bill",
+        "proportionate": true,
+        "accepts_user_value": true,
+        "example": { "limit": 5000, "bill": 100000, "cut": 20000, "paid": 80000, "paid_percent": 80 },
+        "note": "A costlier room scaled the whole bill down in the same proportion."
+      }
+    },
+    {
+      "id": "4.1",
+      "title": "Co-payment",
+      "text": "A co-payment of 5% applies to every admissible claim. This 5% is your share and is deducted from the approved amount; the policy pays the remaining 95%.",
+      "visual": {
+        "kind": "split",
+        "tone": "neutral",
+        "icon": "pie",
+        "title": "Who pays what",
+        "parts": [
+          { "label": "You pay", "percent": 5, "tone": "caution" },
+          { "label": "Policy pays", "percent": 95, "tone": "good" }
+        ],
+        "note": "Your co-pay is 5% of the approved amount."
+      }
+    },
+    {
+      "id": "7.1",
+      "title": "Pre-existing Disease Waiting Period",
+      "text": "Diseases, illnesses or injuries that already existed when the policy first started are covered only after 36 months of continuous cover. Claims for a pre-existing condition before 36 months are not payable.",
+      "visual": {
+        "kind": "waiting",
+        "tone": "caution",
+        "icon": "clock",
+        "title": "Pre-existing conditions",
+        "primary": { "value": 36, "unit": "months" },
+        "note": "Covered only after 36 months of continuous cover."
+      }
+    },
+    {
+      "id": "7.3",
+      "title": "Initial 30-day Waiting Period",
+      "text": "Except for accidents, no illness is covered in the first 30 days from the policy start date. Hospitalisation for sickness during this initial period is not payable.",
+      "visual": {
+        "kind": "waiting",
+        "tone": "caution",
+        "icon": "clock",
+        "title": "First 30 days",
+        "primary": { "value": 30, "unit": "days" },
+        "note": "Illness is covered after 30 days; accidents are covered from day one."
+      }
+    },
+    {
+      "id": "8.1",
+      "title": "Exclusion — Cosmetic and Plastic Surgery",
+      "text": "Cosmetic, aesthetic or plastic surgery is not covered, unless it is needed to treat an injury from an accident, burns, or cancer and is certified by the treating doctor.",
+      "visual": {
+        "kind": "coverage",
+        "tone": "bad",
+        "icon": "cross",
+        "title": "Cosmetic / plastic surgery",
+        "covered": false,
+        "exceptions": ["Covered if due to an accident, burns or cancer (doctor-certified)"]
+      }
+    },
+    {
+      "id": "8.2",
+      "title": "Exclusion — Dental Treatment",
+      "text": "Routine dental treatment and dental surgery are not covered, unless the treatment is required because of an accidental injury and needs hospitalisation.",
+      "visual": {
+        "kind": "coverage",
+        "tone": "bad",
+        "icon": "cross",
+        "title": "Routine dental treatment",
+        "covered": false,
+        "exceptions": ["Covered if due to an accidental injury needing hospitalisation"]
+      }
+    },
+    {
+      "id": "8.3",
+      "title": "Exclusion — Non-medical and Lifestyle Items",
+      "text": "Non-medical consumables and lifestyle-related treatment are not covered. This includes items like gloves, masks and administrative charges, and treatment for substance abuse, self-inflicted injury, and infertility or assisted reproduction.",
+      "visual": {
+        "kind": "coverage",
+        "tone": "bad",
+        "icon": "cross",
+        "title": "Non-medical & lifestyle items",
+        "covered": false,
+        "exceptions": []
+      }
+    }
+  ]
+}
