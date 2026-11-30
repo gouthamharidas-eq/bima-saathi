@@ -14,8 +14,8 @@
 
 Single Node 20 + Express container, vanilla-JS frontend, Docker, CI. It **boots and renders without any secret key**; only the voice endpoints need one.
 
-- Live demo: _TBD (add Render URL here)_
-- Demo video: _TBD (add link here; a local copy is in `demo-media/bima-saathi-demo.mp4`)_
+- **Live demo: https://bima-saathi-87d2.onrender.com** _(free tier — first request after idle can take ~30-50s to wake)_
+- Demo video: _TBD (add link here; a local copy is in `demo-media/demo.mp4`)_
 
 ## How it works (4-step wizard)
 
@@ -132,7 +132,7 @@ CI (`.github/workflows/ci.yml`) runs lint and tests on Node 20 and builds the Do
 2. In the Render dashboard, open the service **Environment** tab and set `SARVAM_API_KEY`. Never put the key in the repo (`render.yaml` marks it `sync: false`).
 3. Free-tier services sleep when idle, so the first request can take **~30-50 s** to cold start. Open the link and let it warm up before judging or demoing.
 
-Live URL: _TBD_ · Demo video: _TBD_
+Live URL: https://bima-saathi-87d2.onrender.com · Demo video: _TBD_
 
 ## License
 

@@ -305,9 +305,44 @@ app.post('/api/chat', async (req, res) => {
   try {
     const content = await sarvam.chat({ key, messages });
     const parsed = parseAnswer(content);
+    const ids = policyClauseIds(policy);
     // Verify the cited clause actually exists in the ACTIVE policy; else null it.
-    if (parsed.cited_id && !policyClauseIds(policy).has(parsed.cited_id)) {
+    if (parsed.cited_id && !ids.has(parsed.cited_id)) {
       parsed.cited_id = null;
+    }
+    // The model sometimes returns a correct, grounded answer but omits cited_id
+    // (plain prose instead of the JSON wrapper), which drops the visual card. When
+    // that happens, recover the citation with ONE focused follow-up — the model
+    // only NAMES which clause its own answer used, and we re-validate the id
+    // against the real clause set. This can restore a missing card but never
+    // fabricate a wrong one (an unrecognised id is ignored).
+    if (!parsed.cited_id && parsed.answer) {
+      try {
+        const idContent = await sarvam.chat({
+          key,
+          messages: [
+            {
+              role: 'system',
+              content:
+                `${clauseContextBlock(policy)}\n\n` +
+                'A user asked a health-insurance question and received the answer below. ' +
+                'Reply with ONLY a JSON object {"cited_id": string} naming the single clause ' +
+                'id from the list above that the answer is based on. Use exactly one id that ' +
+                'appears in the list, or null if none truly applies. No other text.',
+            },
+            { role: 'user', content: `Question: ${question}\n\nAnswer: ${parsed.answer}` },
+          ],
+        });
+        let rid = parseAnswer(idContent).cited_id;
+        if (!(rid && ids.has(rid))) {
+          rid = [...ids].find((id) =>
+            new RegExp(`(^|[^\\d.])${id.replace('.', '\\.')}([^\\d]|$)`).test(idContent),
+          ) || null;
+        }
+        if (rid && ids.has(rid)) parsed.cited_id = rid;
+      } catch (e) {
+        // Recovery is best-effort; keep the grounded answer with no card.
+      }
     }
     const visual = visualForClause(parsed.cited_id, policy, extractUserAmount(question));
     res.json({ answer: parsed.answer, cited_id: parsed.cited_id, language, visual });
